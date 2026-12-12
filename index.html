@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面哨兵 · 物品状态记录器</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0e1013;color:#e6e8eb;font:14px/1.6 "Microsoft YaHei",system-ui,-apple-system,sans-serif}
+  header{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid #1e2229;flex-wrap:wrap}
+  h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.5px}
+  h1 span{color:#4ade80}
+  .sub{color:#7c8593;font-size:12px}
+  .grow{flex:1}
+  button,select{background:#1a1f27;color:#e6e8eb;border:1px solid #2a313c;border-radius:7px;padding:7px 12px;font-size:13px;cursor:pointer;font-family:inherit}
+  button:hover{border-color:#3d4653}
+  button.pri{background:#14532d;border-color:#166534;color:#bbf7d0}
+  select{max-width:260px}
+  main{display:grid;grid-template-columns:1fr 340px;gap:16px;padding:16px 20px;align-items:start}
+  @media(max-width:900px){main{grid-template-columns:1fr}}
+  .stage{position:relative;background:#000;border-radius:10px;overflow:hidden;border:1px solid #1e2229}
+  canvas#view{display:block;width:100%;height:auto;cursor:crosshair}
+  .badge{position:absolute;left:12px;top:12px;padding:6px 12px;border-radius:20px;font-weight:600;font-size:13px;
+         background:#1a1f27cc;border:1px solid #2a313c;backdrop-filter:blur(6px)}
+  .b-stable{color:#9aa4b2}.b-light{color:#60a5fa}.b-pass{color:#fbbf24}.b-change{color:#f87171}.b-warming{color:#9aa4b2}
+  .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+  @media(max-width:700px){.metrics{grid-template-columns:repeat(2,1fr)}}
+  .m{background:#141920;border:1px solid #1e2229;border-radius:8px;padding:8px 10px}
+  .m b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+  .m span{color:#7c8593;font-size:11px}
+  aside{display:flex;flex-direction:column;gap:14px}
+  .card{background:#12161c;border:1px solid #1e2229;border-radius:10px;padding:14px}
+  .card h3{margin:0 0 10px;font-size:13px;color:#9aa4b2;font-weight:600}
+  .row{display:flex;align-items:center;gap:10px;margin:9px 0}
+  .row label{flex:1;font-size:12px;color:#9aa4b2}
+  input[type=range]{width:110px;accent-color:#4ade80}
+  .val{width:42px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px}
+  #log{max-height:250px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+  .ev{display:flex;gap:9px;align-items:center;padding:5px 7px;border-radius:7px;background:#161b22;font-size:12px}
+  .ev img{width:48px;height:36px;object-fit:cover;border-radius:4px}
+  .ev .t{color:#7c8593;font-variant-numeric:tabular-nums}
+  .ev.pass{border-left:3px solid #fbbf24}.ev.change{border-left:3px solid #f87171}.ev.light{border-left:3px solid #60a5fa}
+  .hint{color:#5d6675;font-size:11px;line-height:1.7}
+  .srcbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  footer{padding:0 20px 24px;color:#5d6675;font-size:11px}
+</style>
+</head>
+<body>
+<header>
+  <h1>桌面哨兵 <span>·</span> 物品状态记录器</h1>
+  <div class="sub">三重判据：亮度归一化 / 仿射残差 / 边缘能量</div>
+  <div class="grow"></div>
+  <button id="btnReset">重新学背景</button>
+  <button id="btnExport" class="pri">导出记录</button>
+</header>
+<main>
+  <section>
+    <div class="stage">
+      <canvas id="view" width="640" height="480"></canvas>
+      <div class="badge b-warming" id="badge">未开始</div>
+    </div>
+    <div class="metrics">
+      <div class="m"><b id="mRatio">0%</b><span>变化面积占比</span></div>
+      <div class="m"><b id="mBright">0</b><span>全局亮度变化</span></div>
+      <div class="m"><b id="mStruct">0%</b><span>结构性变化占比</span></div>
+      <div class="m"><b id="mEdge">0</b><span>变化区边缘强度</span></div>
+    </div>
+  </section>
+  <aside>
+    <div class="card">
+      <h3>摄像头</h3>
+      <div class="srcbar">
+        <select id="camSel"><option value="">（点下面按钮开启）</option></select>
+        <button id="btnCam">开启</button>
+      </div>
+      <div class="hint" style="margin-top:10px">多路摄像头可随时切换；换设备会自动重新学背景。</div>
+    </div>
+    <div class="card">
+      <h3>参数</h3>
+      <div class="row"><label>灵敏度（往右＝更迟钝）</label><input type="range" id="pThr" min="6" max="40" step="1" value="14"><span class="val" id="vThr">14</span></div>
+      <div class="row"><label>最小变化面积（往右＝更迟钝）</label><input type="range" id="pMin" min="5" max="100" step="5" value="20"><span class="val" id="vMin">2.0%</span></div>
+      <div class="row"><label>确认时长（秒）</label><input type="range" id="pPer" min="1" max="8" step="0.5" value="3"><span class="val" id="vPer">3.0</span></div>
+      <div class="hint" style="margin-top:8px">点击画面里的格子可排除该区域（如反光的窗户），再点一次恢复。</div>
+    </div>
+    <div class="card">
+      <h3>事件记录 <span id="nEv" style="float:right;color:#7c8593">0</span></h3>
+      <div id="log"><div class="hint">还没有事件</div></div>
+    </div>
+  </aside>
+</main>
+<footer>桌面哨兵 v1.1 · 纯本地运行，画面不出本机 · 只存变化帧，不录视频</footer>
+<video id="vid" playsinline muted autoplay style="display:none"></video>
+
+<script>
+// 桌面哨兵 · 核心算法（浏览器与 Node 测试台共用同一份代码）
+const W = 320, H = 240, GW = 20, GH = 15, BW = 16, BH = 16;
+const SW = W >> 2, SH = H >> 2;   // 80×60 小格，每格 4×4 像素
+const CELLS_PER_BLOCK = (BW >> 2) * (BH >> 2);  // 16
+const SR = 6;                     // 80 坐标下最大对齐位移 ±6（= ±24 像素）
+
+const DEFAULTS = {
+  thr: 14,           // 全局亮度归一化后的像素差分阈值
+  blockRatio: 0.10,  // 一块里超阈像素占比达到这个值 = 这块变了
+  resThr: 9,         // 块内亮度仿射拟合残差超过此值 = 结构性变化
+  edgeDiffThr: 7,    // 块内边缘能量变化超过此值 = 结构性变化
+  minRatio: 0.02,    // 全画面变化块占比低于此值视为安静（约 6 个块，滤掉压缩噪声）
+  bigArea: 0.55,
+  edgeThr: 5.5,
+  structRatio: 0.30, // 变化块里结构性占比低于此值 = 光照类
+  persist: 3.0,      // 持续超过这么多秒且不恢复 = 状态改变
+  rearm: 3.0,        // 报警后保持这么多秒，然后自动把当前画面学成新背景
+  rebaseAfter: 6.0,  // 大面积持续变化太久 = 相机被移动，自动重学背景
+  rebaseRatio: 0.55,
+  warmFrames: 10,
+  bgAlpha: 0.03,     // 背景慢速自适应，跟住亚像素漂移
+  quietAdapt: 45.0,
+  adaptAlpha: 0.10
+};
+
+function newState(params = DEFAULTS) {
+  return {
+    params: { ...DEFAULTS, ...params },
+    base: null, warm: [], excluded: new Set(),
+    inEvent: false, evStart: 0, evEmitted: false,
+    evMaxRatio: 0, evEdge: 0, evStruct: 0, rearmAt: 0,
+    lastQuietAt: 0, lastCls: 'warming', lastChangeAt: -1,
+    _c: new Float32Array(SW * SH), _b: new Float32Array(SW * SH),
+    _gs: new Float32Array(W * H), _bs: new Float32Array(W * H), _gt: new Float32Array(W * H)
+  };
+}
+
+function resetBaseline(st) {
+  st.base = null; st.warm = []; st.lastCls = 'warming'; st.inEvent = false; st.evEmitted = false;
+}
+
+function medianBaseline(frames) {
+  const n = frames.length, out = new Float32Array(W * H), tmp = [];
+  for (let p = 0; p < W * H; p++) {
+    tmp.length = 0;
+    for (let i = 0; i < n; i++) tmp.push(frames[i][p]);
+    tmp.sort((x, y) => x - y);
+    out[p] = tmp[n >> 1];
+  }
+  return out;
+}
+
+function seedBaseline(st, gray) {
+  st.warm.push(Float32Array.from(gray));
+  if (st.warm.length >= st.params.warmFrames) { st.base = medianBaseline(st.warm); st.warm = []; return true; }
+  return false;
+}
+
+function down4(g, out) {
+  out.fill(0);
+  for (let y = 0; y < H; y++) {
+    const dy = (y >> 2) * SW, row = y * W;
+    for (let x = 0; x < W; x++) out[dy + (x >> 2)] += g[row + x];
+  }
+  for (let i = 0; i < out.length; i++) out[i] *= 1 / 16;
+}
+
+function center(out) {
+  let m = 0;
+  for (let i = 0; i < out.length; i++) m += out[i];
+  m /= out.length;
+  for (let i = 0; i < out.length; i++) out[i] -= m;
+  return m;
+}
+
+/** 粗到细的整格位移估计；对齐改善不明显就放弃（避免被画面内容牵着走） */
+function estShift(cur, bas) {
+  let bx = 0, by = 0, bd = 1e9;
+  const score = (dx, dy) => {
+    let s = 0, n = 0;
+    for (let y = 3; y < SH - 3; y += 2) {
+      const r = y * SW;
+      for (let x = 3; x < SW - 3; x += 2) { s += Math.abs(cur[r + x] - bas[(y + dy) * SW + (x + dx)]); n++; }
+    }
+    return s / n;
+  };
+  const z0 = score(0, 0);
+  for (let dy = -SR; dy <= SR; dy += 2) for (let dx = -SR; dx <= SR; dx += 2) { const d = score(dx, dy); if (d < bd) { bd = d; bx = dx; by = dy; } }
+  for (let dy = by - 2; dy <= by + 2; dy++) for (let dx = bx - 2; dx <= bx + 2; dx++) { const d = score(dx, dy); if (d < bd) { bd = d; bx = dx; by = dy; } }
+  if (bd > 0.8 * z0) return { dx: 0, dy: 0, mad: z0 };
+  return { dx: bx, dy: by, mad: bd };
+}
+
+function shiftArr(g, dx, dy) {
+  if (!dx && !dy) return g;
+  const o = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const sy = Math.min(H - 1, Math.max(0, y + dy)), r = y * W, sr = sy * W;
+    for (let x = 0; x < W; x++) { const sx = Math.min(W - 1, Math.max(0, x + dx)); o[r + x] = g[sr + sx]; }
+  }
+  return o;
+}
+
+function blur3(src, dst, tmp) {
+  for (let y = 0; y < H; y++) {
+    const r = y * W;
+    tmp[r] = src[r]; tmp[r + W - 1] = src[r + W - 1];
+    for (let x = 1; x < W - 1; x++) tmp[r + x] = (src[r + x - 1] + src[r + x] + src[r + x + 1]) / 3;
+  }
+  for (let x = 0; x < W; x++) { dst[x] = tmp[x]; dst[(H - 1) * W + x] = tmp[(H - 1) * W + x]; }
+  for (let y = 1; y < H - 1; y++) {
+    const r = y * W, u = r - W, d = r + W;
+    for (let x = 0; x < W; x++) dst[r + x] = (tmp[u + x] + tmp[r + x] + tmp[d + x]) / 3;
+  }
+  return dst;
+}
+
+const EMPTY = { cls: 'warming', ratio: 0, bright: 0, edge: 0, struct: 0, changed: null, bbox: null, dur: 0, shift: { dx: 0, dy: 0 } };
+
+/** 单帧分析 */
+function analyze(st, grayIn, tMs) {
+  const P = st.params;
+  if (!st.base) return { ...EMPTY, warmLeft: P.warmFrames - st.warm.length };
+
+  // ⓪ 帧对齐：手机被碰动/支架漂移时先对齐
+  down4(grayIn, st._c); const mc = center(st._c);
+  down4(st.base, st._b); const mb0 = center(st._b);
+  const sh = estShift(st._c, st._b);
+  if (sh.dx || sh.dy) {
+    st.base = shiftArr(st.base, sh.dx * 4, sh.dy * 4);
+    down4(st.base, st._b); center(st._b);
+  }
+  const dyC = sh.dx, dxC = sh.dy; // 仅用于展示
+  const cur = st._c, bas = st._b;
+
+  // ① 平滑，压掉噪声
+  const gs = blur3(grayIn, st._gs, st._gt);
+  const bs = blur3(st.base, st._bs, st._gt);
+
+  // 全局亮度归一化（在平滑后的图上）
+  let s1 = 0, s2 = 0;
+  for (let i = 0; i < W * H; i++) { s1 += gs[i]; s2 += bs[i]; }
+  const mf = s1 / (W * H), mb = s2 / (W * H);
+
+  const changed = new Uint8Array(GW * GH);
+  let nChanged = 0, nStruct = 0, total = 0, edgeSum = 0, edgeN = 0;
+  let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+
+  for (let by = 0; by < GH; by++) {
+    for (let bx = 0; bx < GW; bx++) {
+      const bi = by * GW + bx;
+      if (st.excluded.has(bi)) continue;
+      total++;
+      // ② 低分辨率差分：块内 16 个小格，逐格比较 4×4 均值
+      let hit = 0;
+      for (let y = 0; y < BH; y++) {
+        const row = (by * BH + y) * W + bx * BW;
+        for (let x = 0; x < BW; x++) { const p = row + x; if (Math.abs((gs[p] - mf) - (bs[p] - mb)) > P.thr) hit++; }
+      }
+      if (hit / (BW * BH) < P.blockRatio) continue;
+
+      changed[bi] = 1; nChanged++;
+      if (bx < x0) x0 = bx; if (by < y0) y0 = by;
+      if (bx > x1) x1 = bx; if (by > y1) y1 = by;
+
+      // ③ 分类：块内亮度仿射拟合残差 + 边缘能量变化
+      let sfb = 0, sbb = 0, sbb2 = 0, sbf = 0, eb = 0, ef = 0;
+      for (let y = 0; y < BH; y++) {
+        const row = (by * BH + y) * W + bx * BW;
+        for (let x = 0; x < BW; x++) {
+          const p = row + x, f = grayIn[p], b = st.base[p];
+          sfb += f; sbb += b; sbb2 += b * b; sbf += b * f;
+          if (x > 0 && x < BW - 1) { ef += Math.abs(grayIn[p + 1] - grayIn[p - 1]); eb += Math.abs(st.base[p + 1] - st.base[p - 1]); }
+          if (y > 0 && y < BH - 1) { ef += Math.abs(grayIn[p + W] - grayIn[p - W]); eb += Math.abs(st.base[p + W] - st.base[p - W]); }
+        }
+      }
+      const N = BW * BH, fm = sfb / N, bm = sbb / N, vb = sbb2 / N - bm * bm;
+      let a = vb > 2 ? (sbf / N - bm * fm) / vb : 1;
+      a = Math.min(1.6, Math.max(0.6, a));
+      const c = fm - a * bm;
+      let res = 0;
+      for (let y = 0; y < BH; y++) {
+        const row = (by * BH + y) * W + bx * BW;
+        for (let x = 0; x < BW; x++) { const p = row + x; res += Math.abs(grayIn[p] - (a * st.base[p] + c)); }
+      }
+      res /= N;
+      if (res > P.resThr || Math.abs(ef - eb) / (N * 2) > P.edgeDiffThr) nStruct++;
+      for (let y = 1; y < BH - 1; y++) {
+        const row = (by * BH + y) * W + bx * BW;
+        for (let x = 1; x < BW - 1; x++) {
+          const p = row + x;
+          edgeSum += Math.abs(gs[p + 1] - gs[p - 1]) + Math.abs(gs[p + W] - gs[p - W]); edgeN++;
+        }
+      }
+    }
+  }
+
+  // ④ 背景慢速自适应（未变化的块向当前帧靠拢）
+  if (P.bgAlpha > 0) {
+    const al = P.bgAlpha;
+    for (let by = 0; by < GH; by++) for (let bx = 0; bx < GW; bx++) {
+      const bi = by * GW + bx;
+      if (changed[bi] || st.excluded.has(bi)) continue;
+      for (let y = 0; y < BH; y++) {
+        const row = (by * BH + y) * W + bx * BW;
+        for (let x = 0; x < BW; x++) { const p = row + x; st.base[p] += al * (grayIn[p] - st.base[p]); }
+      }
+    }
+  }
+
+  const ratio = total ? nChanged / total : 0;
+  const struct = nChanged ? nStruct / nChanged : 0;
+  const edge = edgeN ? edgeSum / edgeN : 0;
+  const bbox = x1 >= 0 ? { x: x0 * BW, y: y0 * BH, w: (x1 - x0 + 1) * BW, h: (y1 - y0 + 1) * BH } : null;
+
+  // ⑤ 三档判定
+  let cls = 'stable', dur = 0;
+  if (ratio < P.minRatio) {
+    if (st.inEvent) {
+      dur = (tMs - st.evStart) / 1000;
+      cls = 'pass';
+      st.inEvent = false; st.evEmitted = false; st.rearmAt = 0;
+    }
+    if (st.lastQuietAt === 0) st.lastQuietAt = tMs;
+    else if (tMs - st.lastQuietAt > P.quietAdapt * 1000) {
+      for (let i = 0; i < W * H; i++) st.base[i] = st.base[i] * (1 - P.adaptAlpha) + grayIn[i] * P.adaptAlpha;
+      st.lastQuietAt = tMs;
+    }
+  } else {
+    st.lastQuietAt = 0;
+    const lighting = (ratio > 0.22 && struct < P.structRatio) || (ratio > P.bigArea && edge < P.edgeThr);
+    if (lighting) {
+      cls = 'light';
+      for (let i = 0; i < W * H; i++) st.base[i] = grayIn[i];   // 判定为环境变化后直接吸收
+      st.inEvent = false; st.evEmitted = false;
+    } else {
+      if (!st.inEvent) { st.inEvent = true; st.evStart = tMs; st.evEmitted = false; st.evMaxRatio = 0; st.evEdge = 0; st.evStruct = 0; }
+      if (ratio > st.evMaxRatio) st.evMaxRatio = ratio;
+      if (edge > st.evEdge) st.evEdge = edge;
+      if (struct > st.evStruct) st.evStruct = struct;
+      dur = (tMs - st.evStart) / 1000;
+      if (dur >= P.rebaseAfter && st.evMaxRatio >= P.rebaseRatio) {
+        cls = 'light';
+        for (let i = 0; i < W * H; i++) st.base[i] = grayIn[i];
+        st.inEvent = false; st.evEmitted = false; st.lastQuietAt = tMs;
+      } else if (dur >= P.persist && st.evStruct >= P.structRatio) {
+        cls = 'change';
+        if (!st.evEmitted) { st.evEmitted = true; st.rearmAt = tMs + P.rearm * 1000; }
+        else if (tMs >= st.rearmAt) {
+          // 记下了，把当前画面学成新背景，回到“安静”继续看
+          for (let i = 0; i < W * H; i++) st.base[i] = grayIn[i];
+          st.inEvent = false; st.evEmitted = false; st.rearmAt = 0; st.lastQuietAt = tMs;
+          cls = 'stable';
+        }
+      } else {
+        cls = 'pass';
+      }
+    }
+  }
+  st.lastCls = cls; if (cls === 'change') st.lastChangeAt = tMs;
+  return { cls, ratio, bright: Math.abs(mc - mb0), edge, struct, changed, bbox, dur, shift: { dx: dyC, dy: dxC } };
+}
+
+const CLS_CN = { warming: '建立背景', stable: '安静', light: '光照 / 环境变化', pass: '短暂经过', change: '状态改变' };
+
+</script>
+<script>
+(function(){
+  var W=320,H=240,GW=20,GH=15,BW=16,BH=16;
+  var view=document.getElementById('view'), ctx=view.getContext('2d');
+  var off=document.createElement('canvas'); off.width=W; off.height=H;
+  var octx=off.getContext('2d',{willReadFrequently:true});
+  var ov=document.createElement('canvas'); ov.width=W; ov.height=H;
+  var ox=ov.getContext('2d');
+  var vid=document.getElementById('vid');
+  var S=newState(); var P=S.params;
+  var events=[], t0=0, running=false, stream=null, lastR=null, prevCls='warming', dirty=false;
+
+  var CN={warming:'建立背景',stable:'安静',light:'光照 / 环境变化',pass:'短暂经过',change:'状态改变'};
+
+  function stopStream(){ if(stream){ stream.getTracks().forEach(function(t){t.stop();}); stream=null; } }
+
+  function listCams(){
+    navigator.mediaDevices.enumerateDevices().then(function(ds){
+      var sel=document.getElementById('camSel'); var cur=sel.value;
+      sel.innerHTML='';
+      var n=0;
+      ds.forEach(function(d){
+        if(d.kind!=='videoinput') return; n++;
+        var o=document.createElement('option');
+        o.value=d.deviceId;
+        o.textContent=d.label||('摄像头 '+n);
+        sel.appendChild(o);
+      });
+      if(!n){ var o=document.createElement('option'); o.textContent='没有检测到摄像头'; sel.appendChild(o); }
+      if(cur) sel.value=cur;
+    });
+  }
+
+  function startCam(deviceId){
+    stopStream();
+    var c={video:{width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}},audio:false};
+    if(deviceId) c.video.deviceId={exact:deviceId};
+    navigator.mediaDevices.getUserMedia(c).then(function(s){
+      stream=s; vid.srcObject=s; vid.play();
+      resetBaseline(S); lastR=null; prevCls='warming';
+      t0=performance.now(); running=true;
+      if(!document.getElementById('camSel').value) listCams();
+      setBadge('warming');
+    }).catch(function(e){
+      setBadge('warming');
+      document.getElementById('badge').textContent='打不开摄像头：'+e.name;
+    });
+  }
+
+  document.getElementById('btnCam').onclick=function(){
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+      document.getElementById('badge').textContent='此浏览器不支持摄像头（需 https 或 localhost）';
+      return;
+    }
+    startCam(document.getElementById('camSel').value||undefined);
+  };
+  document.getElementById('camSel').onchange=function(){
+    if(stream) startCam(this.value);
+  };
+  if(navigator.mediaDevices&&navigator.mediaDevices.addEventListener){
+    navigator.mediaDevices.addEventListener('devicechange',listCams);
+  }
+  document.getElementById('btnReset').onclick=function(){ resetBaseline(S); lastR=null; };
+
+  document.getElementById('btnExport').onclick=function(){
+    var data={meta:{params:P,res:[W,H],time:new Date().toISOString()},events:events.map(function(e){
+      return {t:e.t,cls:e.cls,ratio:e.ratio,bright:e.bright,struct:e.struct,edge:e.edge};})};
+    var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+    var a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+    a.download='sentry_log.json'; a.click();
+  };
+
+  var pThr=document.getElementById('pThr'),pMin=document.getElementById('pMin'),pPer=document.getElementById('pPer');
+  pThr.oninput=function(){P.thr=+pThr.value;document.getElementById('vThr').textContent=pThr.value;};
+  pMin.oninput=function(){P.minRatio=(+pMin.value)/1000;document.getElementById('vMin').textContent=(+pMin.value/10).toFixed(1)+'%';};
+  pPer.oninput=function(){P.persist=+pPer.value;document.getElementById('vPer').textContent=(+pPer.value).toFixed(1);};
+
+  view.addEventListener('click',function(ev){
+    var r=view.getBoundingClientRect();
+    var bx=Math.floor((ev.clientX-r.left)/r.width*GW);
+    var by=Math.floor((ev.clientY-r.top)/r.height*GH);
+    if(bx<0||by<0||bx>=GW||by>=GH) return;
+    var i=by*GW+bx;
+    if(S.excluded.has(i)) S.excluded.delete(i); else S.excluded.add(i);
+    dirty=true;
+  });
+
+  function setBadge(cls,extra){
+    var b=document.getElementById('badge');
+    b.className='badge b-'+cls;
+    b.textContent=(CN[cls]||cls)+(extra||'');
+  }
+
+  // 预览：独立 60fps 循环，只做 drawImage，不再触发算法
+  function previewLoop(){
+    if(vid.videoWidth&&vid.readyState>=2){
+      ctx.drawImage(vid,0,0,view.width,view.height);
+      ctx.drawImage(ov,0,0,view.width,view.height);
+    }
+    requestAnimationFrame(previewLoop);
+  }
+  requestAnimationFrame(previewLoop);
+
+  // 叠加层：只有判定结果变化时才重画
+  function drawOverlay(r){
+    ox.clearRect(0,0,W,H);
+    if(!r||!r.changed){ return; }
+    var sx=W/GW, sy=H/GH;
+    ox.lineWidth=2; ox.strokeStyle='rgba(248,113,113,0.9)';
+    for(var by=0;by<GH;by++)for(var bx=0;bx<GW;bx++){
+      var i=by*GW+bx;
+      if(S.excluded.has(i)){ ox.fillStyle='rgba(120,130,150,0.30)'; ox.fillRect(bx*sx,by*sy,sx,sy); }
+      else if(r.changed[i]) ox.strokeRect(bx*sx+1,by*sy+1,sx-2,sy-2);
+    }
+    if(r.bbox){ ox.strokeStyle='#f87171'; ox.lineWidth=3;
+      ox.strokeRect(r.bbox.x,r.bbox.y,r.bbox.w,r.bbox.h); }
+  }
+
+  // 算法：固定 4 帧/秒
+  var lastTick=0;
+  function tick(){
+    if(!running||!vid.videoWidth||vid.readyState<2) return;
+    octx.drawImage(vid,0,0,W,H);
+    var d=octx.getImageData(0,0,W,H).data;
+    var g=new Float32Array(W*H);
+    for(var i=0,p=0;i<d.length;i+=4,p++) g[p]=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+
+    if(!S.base){ if(seedBaseline(S,g)){ setBadge('stable'); } else { setBadge('warming','（还需 '+(P.warmFrames-S.warm.length)+' 帧）'); } return; }
+
+    var t=performance.now()-t0;
+    var r=analyze(S,g,t);
+    lastR=r;
+    document.getElementById('mRatio').textContent=(r.ratio*100).toFixed(1)+'%';
+    document.getElementById('mBright').textContent=r.bright.toFixed(0);
+    document.getElementById('mStruct').textContent=(r.struct*100).toFixed(0)+'%';
+    document.getElementById('mEdge').textContent=r.edge.toFixed(1);
+    setBadge(r.cls);
+    drawOverlay(r);
+    if((r.cls==='pass'||r.cls==='change')&&r.cls!==prevCls) record(r,t);
+    prevCls=r.cls;
+  }
+  setInterval(tick,250);
+
+  function record(r,t){
+    var c=document.createElement('canvas'); c.width=160; c.height=120;
+    c.getContext('2d').drawImage(vid,0,0,160,120);
+    var ev={t:+(t/1000).toFixed(1),cls:r.cls,ratio:+r.ratio.toFixed(4),
+            bright:+r.bright.toFixed(1),struct:+r.struct.toFixed(3),edge:+r.edge.toFixed(2),
+            thumb:c.toDataURL('image/jpeg',0.6)};
+    events.push(ev);
+    var log=document.getElementById('log');
+    if(events.length===1) log.innerHTML='';
+    var div=document.createElement('div'); div.className='ev '+ev.cls;
+    div.innerHTML='<img src="'+ev.thumb+'"><div><div><b>'+(CN[ev.cls]||ev.cls)+'</b></div>'+
+      '<div class="t">'+ev.t+'s · 面积 '+(ev.ratio*100).toFixed(1)+'% · 结构 '+(ev.struct*100).toFixed(0)+'%</div></div>';
+    log.insertBefore(div,log.firstChild);
+    document.getElementById('nEv').textContent=events.length;
+  }
+
+  listCams();
+})();
+</script>
+</body>
+</html>
